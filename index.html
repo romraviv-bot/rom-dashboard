@@ -106,7 +106,7 @@ textarea{resize:vertical;min-height:110px}
     </div>
     <label class="muted" style="display:flex;gap:8px;align-items:center"><input id="auto" type="checkbox" checked style="width:20px;height:20px"> Reveal on its own when everyone's in</label>
     <div id="waiting"></div>
-    <div class="ctrls"><button id="showAll" class="ghost" hidden>Show who wrote each</button><button id="nextJudge" class="ghost">Change judge</button></div>
+    <div class="ctrls"><button id="showAll" class="ghost" hidden>Show who wrote each</button><button id="nextJudge" class="ghost">Change judge</button><button id="newGame" class="ghost">New game</button></div>
     <div class="board" id="hBoard" hidden><h2>Scoreboard</h2><ol id="hScores"></ol></div>
     <div class="muted" id="conn">Connecting…</div>
   </div>
@@ -172,7 +172,8 @@ const pub = (sub, d, retain) => { if (client && client.connected) client.publish
 /* ---------- routing ---------- */
 function route() {
   const h = location.hash.slice(1).toUpperCase();
-  if (h === 'HOST') startHost();
+  if (h === 'NEW') { try { localStorage.removeItem('fp_host'); } catch (e) {} history.replaceState(null, '', '#host'); startHost(); }
+  else if (h === 'HOST') startHost();
   else if (/^[A-Z]{4}$/.test(h)) startPlay(h);
   else { $('start').hidden = false; }
 }
@@ -203,6 +204,7 @@ function pickJudge() {
   state.judge = ids[(i + 1) % ids.length];
   if (collected[state.judge] && collected[state.judge].r === state.round) delete collected[state.judge];
 }
+$('newGame').onclick = () => { if ($('newGame').dataset.sure) { location.hash = 'new'; location.reload(); } else { $('newGame').dataset.sure = '1'; $('newGame').textContent = 'Tap again to start over'; setTimeout(() => { delete $('newGame').dataset.sure; $('newGame').textContent = 'New game'; }, 4000); } };
 $('nextJudge').onclick = () => { pickJudge(); pushState(); renderHost(); };
 
 function startHost() {
@@ -328,11 +330,13 @@ $('ocr').onclick = async () => {
 };
 
 /* ---------- PLAYER ---------- */
-let myName = ls.get('fp_name', ''), mySub = null, editing = false, lastPub = 0;
+let myName = '', mySub = null, editing = false, lastPub = 0;
 function startPlay(c) {
   role = 'play'; code = c;
   mySub = ls.get('fp_sub_' + code, null);
-  $('play').hidden = false; $('nameIn').value = myName;
+  myName = ls.get('fp_name_' + code, '');
+  $('nameIn').value = ls.get('fp_name', '');
+  $('play').hidden = false;
   renderPlayer();
   connect((topic, d) => {
     if (!topic.endsWith('/state') || !d) return;
@@ -358,7 +362,7 @@ function sync(force) {
 $('nameForm').addEventListener('submit', e => {
   e.preventDefault();
   const n = $('nameIn').value.trim().slice(0, 30); if (!n) return;
-  myName = n; ls.set('fp_name', n); sync(true); renderPlayer();
+  myName = n; ls.set('fp_name', n); ls.set('fp_name_' + code, n); sync(true); renderPlayer();
 });
 $('ansForm').addEventListener('submit', e => {
   e.preventDefault();

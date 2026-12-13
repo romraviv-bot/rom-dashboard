@@ -27,7 +27,13 @@ textarea{resize:vertical;min-height:110px}
 .photo{width:100%;max-height:36vh;object-fit:contain;border-radius:10px;background:#000}
 .wcard{background:#fff;color:#111;border-radius:16px;padding:18px;font:800 clamp(18px,2vw,28px)/1.25 Inter,sans-serif;box-shadow:0 8px 20px rgba(0,0,0,.3);display:flex;flex-direction:column;justify-content:space-between;gap:12px;min-height:130px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
 .wcard .who{font:600 14px/1.2 Inter,sans-serif;color:#7a1420}
-.wcard.win{outline:5px solid var(--acc)}
+.wcard.win{outline:6px solid var(--acc)}
+.wcard .crown{font:800 13px/1 Inter,sans-serif;background:var(--acc);color:#111;border-radius:99px;padding:6px 10px;align-self:flex-start}
+.board{background:var(--deep);border-radius:16px;padding:14px 16px}
+.board h2{font:400 20px/1.1 'Archivo Black',sans-serif;margin:0 0 8px}
+.board ol{margin:0;padding-left:1.4em}
+.board li{font-weight:700;font-size:18px;padding:2px 0}
+.board li span{color:var(--acc)}
 .facedown{background:#fff;opacity:.18;border-radius:16px;min-height:130px}
 #start{min-height:100vh;display:grid;place-items:center;padding:24px;text-align:center}
 #start h1{font-size:clamp(40px,8vw,72px)}
@@ -71,6 +77,7 @@ textarea{resize:vertical;min-height:110px}
     <div>
       <h1>Fill-in party</h1>
       <div class="muted" id="roundLbl">Round 1</div>
+      <div id="judgeLbl" style="font-weight:800;color:var(--acc)"></div>
     </div>
     <div class="join">
       <div id="qr"></div>
@@ -99,6 +106,8 @@ textarea{resize:vertical;min-height:110px}
     </div>
     <label class="muted" style="display:flex;gap:8px;align-items:center"><input id="auto" type="checkbox" checked style="width:20px;height:20px"> Reveal on its own when everyone's in</label>
     <div id="waiting"></div>
+    <div class="ctrls"><button id="showAll" class="ghost" hidden>Show who wrote each</button><button id="nextJudge" class="ghost">Change judge</button></div>
+    <div class="board" id="hBoard" hidden><h2>Scoreboard</h2><ol id="hScores"></ol></div>
     <div class="muted" id="conn">Connecting…</div>
   </div>
   <div class="answers" id="answers"></div>
@@ -120,11 +129,13 @@ textarea{resize:vertical;min-height:110px}
       <textarea id="ansIn" maxlength="300" placeholder="Write your answer"></textarea>
       <button>Send answer</button>
     </form>
+    <div class="done" id="pJudge" hidden></div>
     <div class="done" id="pDone" hidden>
       Locked in. Watch the TV.
       <div style="margin-top:12px"><button class="ghost" id="change" type="button">Change my answer</button></div>
     </div>
     <div class="plist" id="pAnswers"></div>
+    <div class="board" id="pBoard" hidden><h2>Scoreboard</h2><ol id="pScores"></ol></div>
   </div>
   <div class="status" id="pstatus"></div>
 </section>
@@ -144,7 +155,7 @@ const rid = n => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; let s = ''; for (let i 
 const myId = ls.get('fp_id', null) || (() => { const i = rid(10); ls.set('fp_id', i); return i; })();
 
 let client = null, code = null, role = null;
-let state = {round: 1, phase: 'answering', prompt: '', answers: [], got: [], players: {}};
+let state = {round: 1, phase: 'answering', prompt: '', answers: [], got: [], players: {}, winners: {}};
 
 function connect(onMsg, onUp) {
   if (!window.mqtt) { setConn('Could not load the connection library. Check internet and reload.'); return; }
@@ -178,12 +189,21 @@ function pushState() {
   pubT = setTimeout(() => {
     state.got = currentAnswers().map(a => a[0]);
     const players = {}; for (const [id, p] of Object.entries(state.players)) players[id] = p.name;
-    pub('state', {round: state.round, phase: state.phase, prompt: state.prompt, answers: state.answers, got: state.got, players, ts: Date.now()}, true);
+    pub('state', {round: state.round, phase: state.phase, prompt: state.prompt, answers: state.answers, got: state.got, players, judge: state.judge || null, scores: scoreList(), ts: Date.now()}, true);
     keep();
   }, 200);
 }
 function currentAnswers() { return Object.entries(collected).filter(([k, a]) => a.r === state.round && a.t); }
-function activePlayers() { const now = Date.now(); return Object.entries(state.players).filter(([id, p]) => now - p.seen < 150000 || (collected[id] && collected[id].r === state.round)); }
+function livePlayers() { const now = Date.now(); return Object.entries(state.players).filter(([id, p]) => now - p.seen < 150000 || (collected[id] && collected[id].r === state.round)); }
+function activePlayers() { return livePlayers().filter(([id]) => id !== state.judge); }
+function pickJudge() {
+  const ids = livePlayers().map(([id]) => id);
+  if (!ids.length) { state.judge = null; return; }
+  const i = ids.indexOf(state.judge);
+  state.judge = ids[(i + 1) % ids.length];
+  if (collected[state.judge] && collected[state.judge].r === state.round) delete collected[state.judge];
+}
+$('nextJudge').onclick = () => { pickJudge(); pushState(); renderHost(); };
 
 function startHost() {
   role = 'host';
@@ -191,7 +211,7 @@ function startHost() {
   if (saved && saved.code) {
     code = saved.code; state = Object.assign(state, saved.state || {}); collected = saved.collected || {}; order = saved.order || []; shown = new Set(saved.shown || []);
   } else code = rid(4);
-  state.players = state.players || {};
+  state.players = state.players || {}; state.winners = state.winners || {};
   $('host').hidden = false;
   $('codeLbl').textContent = code;
   $('ptext').value = state.prompt || '';
@@ -202,7 +222,13 @@ function startHost() {
     if (!topic.endsWith('/p') || !d || typeof d.id !== 'string') return;
     const id = d.id.slice(0, 20);
     state.players[id] = {name: String(d.name || 'Someone').slice(0, 30), seen: Date.now()};
-    if (d.type === 'ans' && typeof d.answer === 'string' && Number(d.round) === state.round && state.phase === 'answering') {
+    if (!state.judge) pickJudge();
+    if (d.type === 'pick' && id === state.judge && Number(d.round) === state.round && state.phase === 'revealed') {
+      const list = order.filter(k => collected[k] && collected[k].r === state.round);
+      const k = list[Number(d.idx)];
+      if (k) { state.winners[state.round] = k; shown.add(k); setAnswers(); }
+    }
+    if (d.type === 'ans' && id !== state.judge && typeof d.answer === 'string' && Number(d.round) === state.round && state.phase === 'answering') {
       const t = d.answer.trim().slice(0, 300);
       if (t) collected[id] = {n: state.players[id].name, t, r: state.round};
     }
@@ -212,6 +238,7 @@ function startHost() {
 }
 function renderHost() {
   $('roundLbl').textContent = 'Round ' + state.round;
+  $('judgeLbl').textContent = state.judge && state.players[state.judge] ? 'Judge: ' + state.players[state.judge].name + (state.phase === 'revealed' ? ' (picking on their phone)' : '') : '';
   const ans = currentAnswers();
   const act = activePlayers();
   $('countLbl').textContent = ans.length + ' / ' + Math.max(act.length, ans.length);
@@ -225,26 +252,42 @@ function renderHost() {
     for (const k of order) {
       const a = collected[k]; if (!a || a.r !== state.round) continue;
       const b = document.createElement('button');
-      b.className = 'wcard' + (shown.has(k) ? ' win' : '');
+      const isWin = state.winners[state.round] === k;
+      b.className = 'wcard' + (isWin ? ' win' : '');
       const t = document.createElement('div'); t.textContent = a.t;
-      const w = document.createElement('div'); w.className = 'who'; w.textContent = shown.has(k) ? a.n : 'Tap to see who wrote it';
+      const w = document.createElement('div'); w.className = 'who'; w.textContent = shown.has(k) ? a.n : 'Tap to pick the winner';
+      if (isWin) { const c = document.createElement('div'); c.className = 'crown'; c.textContent = 'Winner'; b.append(c); }
       b.append(t, w);
-      b.onclick = () => { shown.has(k) ? shown.delete(k) : shown.add(k); setAnswers(); renderHost(); };
+      b.onclick = () => { if (isWin) delete state.winners[state.round]; else { state.winners[state.round] = k; shown.add(k); } setAnswers(); renderHost(); };
       box.append(b);
     }
   } else for (let i = 0; i < ans.length; i++) { const d = document.createElement('div'); d.className = 'facedown'; box.append(d); }
+  $('showAll').hidden = state.phase !== 'revealed';
+  drawBoard($('hBoard'), $('hScores'), scoreList());
 }
-function setAnswers() { state.answers = order.filter(k => collected[k] && collected[k].r === state.round).map(k => ({t: collected[k].t, n: shown.has(k) ? collected[k].n : null})); pushState(); }
+function scoreList() {
+  const c = {};
+  for (const id of Object.values(state.winners || {})) c[id] = (c[id] || 0) + 1;
+  return Object.entries(c).map(([id, w]) => ({n: (state.players[id] && state.players[id].name) || 'Someone', w})).sort((a, b) => b.w - a.w);
+}
+function drawBoard(wrap, ol, list) {
+  ol.textContent = '';
+  wrap.hidden = !list.length;
+  for (const r of list) { const li = document.createElement('li'); li.textContent = String(r.n) + ' '; const sp = document.createElement('span'); sp.textContent = r.w + (r.w === 1 ? ' win' : ' wins'); li.append(sp); ol.append(li); }
+}
+$('showAll').onclick = () => { for (const k of order) shown.add(k); setAnswers(); renderHost(); };
+function setAnswers() { state.answers = order.filter(k => collected[k] && collected[k].r === state.round).map(k => ({t: collected[k].t, n: shown.has(k) ? collected[k].n : null, w: state.winners[state.round] === k})); pushState(); }
 function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function doReveal() { const ans = currentAnswers(); if (!ans.length) return; order = shuffle(ans.map(a => a[0])); shown = new Set(); state.phase = 'revealed'; setAnswers(); renderHost(); }
 function maybeAuto() {
   if (state.phase !== 'answering' || !$('auto').checked) return;
   const act = activePlayers(); const got = new Set(currentAnswers().map(a => a[0]));
-  if (act.length >= 2 && act.every(([id]) => got.has(id))) doReveal();
+  if (act.length >= (state.judge ? 1 : 2) && act.every(([id]) => got.has(id))) doReveal();
 }
 function newRound() {
   state.round += 1; state.phase = 'answering'; state.prompt = ''; state.answers = []; shown = new Set(); order = [];
   for (const k of Object.keys(collected)) if (collected[k].r < state.round) delete collected[k];
+  pickJudge();
   if (photoURL) { URL.revokeObjectURL(photoURL); photoURL = null; }
   photoFile = null; $('photo').hidden = true; $('ocr').hidden = true; $('ptext').value = ''; hstatus('');
   pushState(); renderHost();
@@ -294,7 +337,7 @@ function startPlay(c) {
   connect((topic, d) => {
     if (!topic.endsWith('/state') || !d) return;
     const prev = state.round;
-    state = {round: Number(d.round) || 1, phase: d.phase === 'revealed' ? 'revealed' : 'answering', prompt: String(d.prompt || ''), answers: Array.isArray(d.answers) ? d.answers : [], got: Array.isArray(d.got) ? d.got : [], players: d.players || {}};
+    state = {round: Number(d.round) || 1, phase: d.phase === 'revealed' ? 'revealed' : 'answering', prompt: String(d.prompt || ''), answers: Array.isArray(d.answers) ? d.answers : [], got: Array.isArray(d.got) ? d.got : [], players: d.players || {}, judge: typeof d.judge === 'string' ? d.judge : null, scores: Array.isArray(d.scores) ? d.scores : []};
     gotState = true;
     if (prev !== state.round) { editing = false; $('ansIn').value = ''; }
     sync(); renderPlayer();
@@ -330,17 +373,23 @@ function renderPlayer() {
   if (!named) return;
   $('hello').textContent = 'Playing as ' + myName + ' · game ' + code + ' · round ' + state.round;
   $('pPrompt').textContent = !gotState ? 'Connecting to game ' + code + '…' : (state.prompt || 'Read the card on the TV and write your answer.');
+  const amJudge = gotState && state.judge === myId;
   const submitted = mySub && mySub.r === state.round;
-  const answering = gotState && state.phase === 'answering';
+  const answering = gotState && state.phase === 'answering' && !amJudge;
   $('ansForm').hidden = !answering || (submitted && !editing);
   $('pDone').hidden = !answering || !submitted || editing;
+  $('pJudge').hidden = !amJudge;
+  $('pJudge').textContent = state.phase === 'answering' ? "You're the judge this round. Sit back while everyone answers, then pick the funniest one here." : 'Tap the funniest answer to give it the point.';
   const box = $('pAnswers'); box.textContent = '';
-  if (state.phase === 'revealed') for (const a of state.answers) {
-    const d = document.createElement('div'); d.className = 'wcard' + (a && a.n ? ' win' : '');
+  if (state.phase === 'revealed') state.answers.forEach((a, idx) => {
+    const d = document.createElement(amJudge ? 'button' : 'div'); d.className = 'wcard' + (a && a.w ? ' win' : '');
+    if (amJudge) d.onclick = () => { pub('p', {type: 'pick', id: myId, name: myName, round: state.round, idx}); $('pstatus').textContent = 'Picked. Check the TV.'; };
+    if (a && a.w) { const c = document.createElement('div'); c.className = 'crown'; c.textContent = 'Winner'; d.append(c); }
     const t = document.createElement('div'); t.textContent = String(a && a.t || ''); d.append(t);
     if (a && a.n) { const w = document.createElement('div'); w.className = 'who'; w.textContent = String(a.n); d.append(w); }
     box.append(d);
-  }
+  });
+  drawBoard($('pBoard'), $('pScores'), (state.scores || []).slice(0, 20).map(r => ({n: String(r && r.n || 'Someone').slice(0, 30), w: Number(r && r.w) || 0})));
 }
 
 route();

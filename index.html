@@ -54,7 +54,7 @@ textarea{resize:vertical;min-height:110px}
 </head>
 <body>
 
-<section id="start">
+<section id="start" hidden>
   <div>
     <h1>Fill-in party</h1>
     <p>Snap the prompt card. Everyone writes their own answer on their phone. The TV shows them all.</p>
@@ -165,8 +165,8 @@ function route() {
   else if (/^[A-Z]{4}$/.test(h)) startPlay(h);
   else { $('start').hidden = false; }
 }
-$('goHost').onclick = () => { location.hash = 'host'; location.reload(); };
-$('goJoin').onclick = () => { const c = $('codeIn').value.trim().toUpperCase(); if (/^[A-Z]{4}$/.test(c)) { location.hash = c; location.reload(); } };
+$('goHost').onclick = () => { location.hash = 'host'; $('start').hidden = true; startHost(); };
+$('goJoin').onclick = () => { const c = $('codeIn').value.trim().toUpperCase(); if (/^[A-Z]{4}$/.test(c)) { location.hash = c; $('start').hidden = true; startPlay(c); } };
 
 /* ---------- HOST ---------- */
 let collected = {}, order = [], shown = new Set(), photoURL = null, photoFile = null;
